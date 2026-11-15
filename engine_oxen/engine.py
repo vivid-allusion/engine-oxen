@@ -20,7 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import outputs, tasks, transport
+from . import errorlog, outputs, tasks, transport
 from .catalog import Catalog, EndpointSpec, load_catalog
 from .datatypes import EngineError, InputFile, OutputFile, ProgressEvent
 from .payloads import build_input, compose_prompt, is_unset
@@ -110,9 +110,17 @@ class Engine:
         finish_id = str(item.metadata.get("draft_task_id") or "")
         draft = _to_bool(params.pop("draft", False)) is True and not finish_id
         prompt = compose_prompt(self._profile, item)
+        ctx = {"stage": "building the request", "generation_id": ""}
+
+        def fail(message: str, error: BaseException | None = None, payload: dict | None = None) -> OutputFile:
+            return self._error(
+                item, expected, media_type, message, payload, dest_dir=dest_dir, stem=stem,
+                index=index, current=current, total=total, error=error, **ctx)
+
         if spec.prompt_required and not prompt and not finish_id:
             self._emit(f"{prefix} Empty prompt after applying prefix/suffix", level="error")
-            return [self._error(item, expected, media_type, "Empty prompt after applying prefix/suffix")]
+            ctx["stage"] = "checking the prompt"
+            return [fail("Empty prompt after applying prefix/suffix")]
 
         self._emit(f"{prefix} 📡 Calling {self.PROVIDER_NAME} ({spec.model})...")
         self._emit(f"{prefix} 📝 Markdown: {item.path.name}")
@@ -130,19 +138,12 @@ class Engine:
             for warning in warnings:
                 self._emit(f"{prefix} ⚠️  {warning}", level="warning")
 
-            assets, record = self._dispatch(api_payload, prefix, spec)
+            assets, record = self._dispatch(api_payload, prefix, spec, ctx)
             self._emit(f"{prefix} 📦 Payload: {api_payload}")
+            ctx["stage"] = "saving the output"
             saved = self._save_results(assets, media_type, stem, index, prefix, current, total, rel_dir)
             if not saved:
-                return [
-                    self._error(
-                        item,
-                        expected,
-                        media_type,
-                        f"No output returned from {self.PROVIDER_NAME}",
-                        api_payload=api_payload,
-                    )
-                ]
+                return [fail(f"No output returned from {self.PROVIDER_NAME}", payload=api_payload)]
             self._reset_breaker()
             metadata = {"api_payload": api_payload}
             if draft:
@@ -169,12 +170,12 @@ class Engine:
         except EngineError as exc:
             self._emit(f"{prefix} Error: {exc}", level="error", current=current,
                        total=total, api_payload=api_payload)
-            return [self._error(item, expected, media_type, str(exc), api_payload=api_payload)]
+            return [fail(str(exc), exc, api_payload)]
 
         except Exception as exc:  # noqa: BLE001 - classified, then reported per file
             self._emit(f"{prefix} Error: {exc}", level="error", current=current,
                        total=total, api_payload=api_payload)
-            output = self._error(item, expected, media_type, str(exc), api_payload=api_payload)
+            output = fail(str(exc), exc, api_payload)
             if transport.is_batch_fatal(exc):
                 self._emit(
                     f"{prefix} 🛑 Fatal provider error — aborting batch. "
@@ -232,20 +233,24 @@ class Engine:
 
     # ── provider calls ────────────────────────────────────────────────────
 
-    def _dispatch(self, payload: dict, prefix: str, spec: EndpointSpec) -> tuple[list[dict], dict]:
-        """Return the assets, whichever shape the endpoint uses."""
+    def _dispatch(self, payload: dict, prefix: str, spec: EndpointSpec,
+                  ctx: dict) -> tuple[list[dict], dict]:
+        """Return the assets, whichever shape the endpoint uses; ``ctx`` learns the stage and id."""
+        ctx["stage"] = "creating the generation"
         request = self._make_request(prefix)
         path = spec.api_path or (VIDEO_SUBMIT_PATH if spec.kind == "video" else IMAGES_PATH)
 
         if spec.mode == "sync":
             body = {"model": spec.model, **payload}
             record = tasks.call_sync(request, path, body, emit=self._emit, prefix=prefix)
+            ctx["generation_id"] = str(record.get("generation_id") or record.get("id") or "")
             return tasks.assets_from(record), record
 
         # Oxen's queue takes the same flat JSON as its synchronous endpoints:
         # the model, the prompt and every setting side by side.
         body = {"model": spec.model, **payload}
         job = tasks.submit_async(request, path, body, emit=self._emit, prefix=prefix)
+        ctx.update(stage="waiting for the generation", generation_id=job["id"])
         record = tasks.await_async(
             request,
             job,
@@ -307,8 +312,16 @@ class Engine:
         )
 
     def _error(self, item: InputFile, expected: Path, media_type: str, message: str,
-               api_payload: dict | None = None) -> OutputFile:
+               api_payload: dict | None = None, *, dest_dir: Path, stem: str, index: int,
+               current: int, total: int, stage: str, generation_id: str = "",
+               error: BaseException | None = None) -> OutputFile:
         metadata = {"api_payload": api_payload} if api_payload else {}
+        log = errorlog.write_error_log(
+            dest_dir=dest_dir, stem=stem, index=index, item=item, current=current, total=total,
+            profile=self._profile, api_key=self._resolve_api_key(), expected=expected, stage=stage,
+            error_msg=message, payload=api_payload, error=error, generation_id=generation_id)
+        if log:
+            metadata["error_log"] = str(log)
         return OutputFile(source_path=item.path, status="error", error_msg=message,
                           media_type=media_type, expected_path=expected, metadata=metadata)
 

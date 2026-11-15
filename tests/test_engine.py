@@ -254,3 +254,38 @@ def test_reference_to_video_routes_by_file_type(tmp_path, monkeypatch):
 def test_text_to_video_refuses_media_and_names_image_to_video(tmp_path, monkeypatch):
     calls, out = _body(tmp_path, monkeypatch, "text", ["http://x/a.png"])
     assert not calls and "image to video" in out[0].error_msg
+
+
+def _failed_run(tmp_path, monkeypatch, script, prompt="a fox", key="ox-secret-key"):
+    monkeypatch.setenv("OXEN_API_KEY", key)
+    engine = Engine({"endpoint": VIDEO, "poll_interval": 0, "retry_on_429": 0}, tmp_path)
+    fake = FakeClient(script)
+    engine._client_instance = fake
+    src = tmp_path / "S01_fox.md"
+    src.write_text(prompt)
+    return engine.run([InputFile(path=src, prompt=prompt)])[0]
+
+
+def test_a_failed_generation_writes_its_own_error_log(tmp_path, monkeypatch):
+    queued = {"generations": [{"generation_id": "gen-9", "status": "queued"}]}
+    failed = {"status": "failed", "error_message": "Content rejected by the safety check"}
+    result = _failed_run(tmp_path, monkeypatch, [queued, failed])
+    log = Path(result.metadata["error_log"])
+    text = log.read_text()
+    assert log.parent == tmp_path and log.name.endswith("-0_ERROR.log")
+    assert "item: 1 of 1" in text and "S01_fox.md" in text and "gen-9" in text
+    assert "Content rejected by the safety check" in text and VIDEO in text
+    assert "ox-secret-key" not in text
+
+
+def test_a_refused_create_and_an_empty_prompt_write_logs(tmp_path, monkeypatch):
+    result = _failed_run(tmp_path, monkeypatch, [ProviderError(400, "bad request")])
+    assert "bad request" in Path(result.metadata["error_log"]).read_text()
+    result = _failed_run(tmp_path, monkeypatch, [], prompt="")
+    assert "Empty prompt" in Path(result.metadata["error_log"]).read_text()
+
+
+def test_an_unwritable_error_log_does_not_hide_the_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr("engine_oxen.errorlog.datetime", None)
+    result = _failed_run(tmp_path, monkeypatch, [ProviderError(400, "bad request")])
+    assert result.status == "error" and "error_log" not in result.metadata
