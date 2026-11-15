@@ -289,3 +289,20 @@ def test_an_unwritable_error_log_does_not_hide_the_failure(tmp_path, monkeypatch
     monkeypatch.setattr("engine_oxen.errorlog.datetime", None)
     result = _failed_run(tmp_path, monkeypatch, [ProviderError(400, "bad request")])
     assert result.status == "error" and "error_log" not in result.metadata
+
+
+def test_a_failed_download_leaves_only_the_error_log(tmp_path, monkeypatch):
+    class Broken(FakeClient):
+        def download(self, url):
+            raise ProviderError(500, "the result URL expired")
+
+    monkeypatch.setenv("OXEN_API_KEY", "ox-secret-key")
+    engine = Engine({"endpoint": VIDEO, "poll_interval": 0, "retry_on_429": 0}, tmp_path)
+    engine._client_instance = Broken([
+        {"generations": [{"generation_id": "gen-9", "status": "queued"}]},
+        {"status": "succeeded", "result_url": "http://x/a.mp4"},
+    ])
+    result = engine.run([an_input(tmp_path)])[0]
+    assert result.status == "error" and result.metadata["error_log"]
+    files = sorted(p.name for p in tmp_path.iterdir() if p.is_file() and p.name != "shot.md")
+    assert files == [Path(result.metadata["error_log"]).name]
