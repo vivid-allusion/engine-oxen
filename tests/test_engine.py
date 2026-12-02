@@ -306,3 +306,24 @@ def test_a_failed_download_leaves_only_the_error_log(tmp_path, monkeypatch):
     assert result.status == "error" and result.metadata["error_log"]
     files = sorted(p.name for p in tmp_path.iterdir() if p.is_file() and p.name != "shot.md")
     assert files == [Path(result.metadata["error_log"]).name]
+
+
+def test_a_reference_download_failure_fails_only_that_take(tmp_path, monkeypatch):
+    submit = ("failed to download the image from https://cdn.invalid/ref.png, "
+              "http status 403 Forbidden")
+    task = ("Failed to download image url https://cdn.invalid/ref.png: 403 Forbidden, "
+            "the resource is not allowed")
+    client = FakeClient([
+        ProviderError(400, submit),
+        {"generations": [{"generation_id": "gen-3", "status": "queued"}]},
+        {"generation_id": "gen-3", "status": "failed", "error_message": task},
+        {"generations": [{"generation_id": "gen-4", "status": "queued"}]},
+        {"generation_id": "gen-4", "status": "succeeded", "result_url": "https://cdn.invalid/out.mp4"},
+    ])
+    engine = make_engine(tmp_path, monkeypatch, client, endpoint=VIDEO, media_type="video")
+    results = engine.run([an_input(tmp_path), an_input(tmp_path), an_input(tmp_path)])
+    assert [r.status for r in results] == ["error", "error", "ok"]
+    for r in results[:2]:
+        assert "could not download a reference" in r.error_msg
+        assert "https://cdn.invalid/ref.png" in r.error_msg
+        assert "key, balance" not in r.error_msg

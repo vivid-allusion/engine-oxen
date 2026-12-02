@@ -91,6 +91,13 @@ def error_message(payload: dict) -> str:
     return ""
 
 
+def is_download_failure(exc: Exception) -> bool:
+    """The provider could not fetch a reference picture; its words say "forbidden"
+    but the key and the account are fine, so only this take fails."""
+    status = getattr(exc, "status", None) or getattr(exc, "status_code", None)
+    return status not in FATAL_STATUSES and "failed to download" in str(exc).lower()
+
+
 def classify_error(exc: Exception) -> str:
     """``"fatal"``, ``"retryable"`` or ``"other"``.
 
@@ -100,6 +107,8 @@ def classify_error(exc: Exception) -> str:
     status = getattr(exc, "status", None) or getattr(exc, "status_code", None)
     if status in FATAL_STATUSES:
         return "fatal"
+    if is_download_failure(exc):
+        return "other"
     text = str(exc).lower()
     if any(token in text for token in FATAL_TOKENS):
         return "fatal"

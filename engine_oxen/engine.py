@@ -175,7 +175,10 @@ class Engine:
         except Exception as exc:  # noqa: BLE001 - classified, then reported per file
             self._emit(f"{prefix} Error: {exc}", level="error", current=current,
                        total=total, api_payload=api_payload)
-            output = fail(str(exc), exc, api_payload)
+            message = str(exc)
+            if transport.is_download_failure(exc):
+                message = f"Oxen could not download a reference picture: {message}"
+            output = fail(message, exc, api_payload)
             if transport.is_batch_fatal(exc):
                 self._emit(
                     f"{prefix} 🛑 Fatal provider error — aborting batch. "
