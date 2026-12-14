@@ -9,3 +9,7 @@ PROVIDER_HOMEPAGE = "https://oxen.ai"
 PLATFORM = "oxen"
 API_KEY_ENV_VAR = "OXEN_API_KEY"
 API_KEY_PATTERN = r".+"
+# Where the service can be reached and paid for: values from "global" / "china".
+SERVICE_REGIONS = ("global",)
+# Two-letter ISO country codes the provider refuses; empty here.
+REFUSED_COUNTRIES = ()
