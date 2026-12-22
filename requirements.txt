@@ -1,3 +1,5 @@
-# The skeleton has no third-party runtime dependency: submit, poll and download
-# are plain REST over urllib, so a new engine adds nothing to the fleet's
-# dependency surface. A provider whose API is a vendor SDK belongs here instead.
+# Submit, poll and download are plain REST over urllib; the one runtime
+# dependency is certifi, whose certificate list verifies HTTPS on every system
+# (a fresh Windows lacks roots in its own store). A provider whose API is a
+# vendor SDK belongs here instead.
+certifi
